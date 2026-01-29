@@ -19,6 +19,8 @@ const (
 type Tversion uint64
 
 type PutArgs struct {
+	ClientId int64
+	RapId int64
 	Key     string
 	Value   string
 	Version Tversion
@@ -30,6 +32,8 @@ type PutReply struct {
 
 type GetArgs struct {
 	Key string
+	ClientId int64
+	RapId int64
 }
 
 type GetReply struct {

@@ -1,30 +1,112 @@
 package mr
 
-import "log"
-import "net"
-import "os"
-import "net/rpc"
-import "net/http"
+import (
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/rpc"
+	"os"
+	"sync"
+	"time"
+)
+
+  type TaskStatus int
+
+  const(
+	Idle TaskStatus = 0
+	InProgress TaskStatus = 1
+	IsComplete TaskStatus = 2
+  )
+
 
 
 type Coordinator struct {
-	// Your definitions here.
+
+	mu sync.Mutex
+
+	Mapfiles []string
+
+	MapStatus []TaskStatus
+
+	ReduceStatus []TaskStatus
+
+	nReduce int
+
+	mapDoneSoFar int
+
+	reduceDoneSoFar int
+
+	mapStartTime []time.Time
+   reduceStartTime [] time.Time
+
 
 }
 
-// Your code here -- RPC handlers for the worker to call.
+//function to assign the task when a work asks function will mainly do two things
+//1 assign map task
+//2 assign reduce task
+func (c *Coordinator) AskTask(arg *AskTaskArgs, reply *AskTaskReply) error{
+	//prevent race condition we will have a lock
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.mapDoneSoFar < len(c.Mapfiles){
+		//before we assign, we do a roll over others check if some thing is aleady working on it for 10 seconds
+	for i, status := range c.MapStatus{
+		if status == InProgress{
+			if time.Since(c.mapStartTime[i]) > 10*time.Second {
+				c.MapStatus[i] = Idle
+				c.mapStartTime[i] = time.Now()
+			}
+		}
+	}
+	//map task assignment
+	for i, status := range c.MapStatus{
+		if status == Idle{
+			reply.Type = TaskTypeMap
+			reply.Filename = c.Mapfiles[i]
+			reply.TaskID = i
+			c.MapStatus[i] = InProgress
+			reply.NReduce = c.nReduce
+			c.mapStartTime[i] = time.Now()
+			//!important every time just assign one task and then stop
+			return nil
+		}
+	}
+		reply.Type = TaskTypeWait
+		return nil
+	}
+	
+	//patrol over the scene
+	for i, status := range c.ReduceStatus{
+		if status == InProgress{
+			if time.Since(c.reduceStartTime[i]) > 10*time.Second {
+				c.ReduceStatus[i] = Idle
+				c.reduceStartTime[i] = time.Now()
+			}
+		}
+	}
+	//reduce task assignment
+	if c.mapDoneSoFar == len(c.Mapfiles) && c.reduceDoneSoFar < c.nReduce{
+		for i, status := range c.ReduceStatus{
+		if status == Idle{
+			reply.Type = TaskTypeReduce
+			reply.TaskID = i
+			reply.NMap = len(c.Mapfiles)
+			c.ReduceStatus[i] = InProgress
+			c.reduceStartTime[i] = time.Now()
+			//!important every time just assign one task and then stop
+			return nil
+		}
+	}
+	reply.Type = TaskTypeWait
+	return nil
+	}
 
-//
-// an example RPC handler.
-//
-// the RPC argument and reply types are defined in rpc.go.
-//
-func (c *Coordinator) Example(args *ExampleArgs, reply *ExampleReply) error {
-	reply.Y = args.X + 1
+	fmt.Printf("To sum up, Map task we have done %d, and the reduce task we have done %d, byebye", c.mapDoneSoFar, c.reduceDoneSoFar)
+	reply.Type = TaskTypeExit
 	return nil
 }
-
-
 //
 // start a thread that listens for RPCs from worker.go
 //
@@ -40,18 +122,39 @@ func (c *Coordinator) server() {
 	}
 	go http.Serve(l, nil)
 }
-
+func(c *Coordinator) ReportTaskProcess(report *ReportTaskArgs, reportReply *ReportTaskReply) error{
+	c.mu.Lock()
+    defer c.mu.Unlock()
+    switch report.TaskType{
+	case TaskTypeMap:
+		if c.MapStatus[report.TaskID] != IsComplete {
+            c.MapStatus[report.TaskID] = IsComplete // !关键修复
+            c.mapDoneSoFar++
+        }
+    reportReply.Message = fmt.Sprintf(
+        "Map report Message Received, good job, keep going, currently : %d / %d",
+        c.mapDoneSoFar,
+        len(c.Mapfiles),
+	)
+	case TaskTypeReduce:
+		if c.ReduceStatus[report.TaskID] != IsComplete {
+            c.ReduceStatus[report.TaskID] = IsComplete // !关键修复
+            c.reduceDoneSoFar++
+        }
+		reportReply.Message = fmt.Sprintf(
+        "Reduce report Message Received, good job, keep going, currently : %d / %d",
+        c.reduceDoneSoFar,
+        c.nReduce,
+	)
+	}
+	return nil
+}
 //
 // main/mrcoordinator.go calls Done() periodically to find out
 // if the entire job has finished.
 //
 func (c *Coordinator) Done() bool {
-	ret := false
-
-	// Your code here.
-
-
-	return ret
+    return c.reduceDoneSoFar >= c.nReduce
 }
 
 //
@@ -61,10 +164,16 @@ func (c *Coordinator) Done() bool {
 //
 func MakeCoordinator(files []string, nReduce int) *Coordinator {
 	c := Coordinator{}
+	c.nReduce = nReduce
+	c.Mapfiles = files
+	c.MapStatus = make([]TaskStatus, len(files))
+	c.ReduceStatus = make([]TaskStatus, nReduce)
+	c.mapDoneSoFar = 0
+	c.reduceDoneSoFar = 0
+	c.mapStartTime = make([]time.Time, len(files))
+	c.reduceStartTime = make([]time.Time, nReduce)
 
-	// Your code here.
-
-
+	
 	c.server()
 	return &c
 }
